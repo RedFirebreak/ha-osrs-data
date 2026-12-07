@@ -267,7 +267,7 @@ def hub_account_payload(account: dict[str, Any]) -> dict[str, Any] | None:
         player["status"] = status
     bank = account.get("bank")
     if isinstance(bank, dict) and _number(bank.get("value")):
-        # Hub 2.15 and later (its D-146), with `inventory`.
+        # Hub 2.16 and later (its D-146), with `inventory`.
         player["bank"] = {"value": bank["value"], "readAt": _iso_to_ms(bank.get("read_at"))}
 
     online = account.get("online") is True

@@ -66,7 +66,7 @@ What you get:
 
 **Both at once.** You can keep RuneLite clients paired directly and read the hub too. An account that both send is one device: it is matched on the plugin's account hash (the hub only shows it to an admin's service key) or else on its name. While a paired client is sending (the last 2 minutes), its own data is used and the hub's snapshot is skipped, and an event that comes both ways fires once (matched on the plugin's `eventId`).
 
-Not from a hub: the plugin version (`sw_version`) and the location trail. The **Bank Value** sensor and the world types (Player Info's `world_types`) need a hub from version 2.15 on (its D-146) and a key with **Inventory** for the bank value.
+Not from a hub: the plugin version (`sw_version`) and the location trail. The **Bank Value** sensor and the world types (Player Info's `world_types`) need a hub from version 2.16 on (its D-146) and a key with **Inventory** for the bank value.
 
 ## Configuring the HA Exporter RuneLite plugin
 1. Install **[HA Exporter](https://github.com/xXD4rkDragonXx/runelite-homeassistant-data-exporter)** from the RuneLite Plugin Hub.
