@@ -4,6 +4,22 @@
 
 ### Added
 
+- **Hub mode:** Home Assistant can read accounts from a Scapekeeper hub (osrs-data-hub) with an API key, instead of or besides pairing every RuneLite client. It polls the hub's `/api/v1/snapshot` and `/events` feed (nothing has to reach Home Assistant from outside), and every sensor, `osrs_data_event` and history entry works as from a paired client. Set it up when adding the integration, or later under **Configure → Connect to a Scapekeeper hub**. The **Status** sensor shows the connection (`hub_status`, …). An account sent both ways is one device, and a paired client that is sending wins over the hub.
+- **HA Exporter 1.6 data:** new sensors **Active Prayers**, **Bank Value**, **Slayer Task**, **Run Energy**, **Special Attack**, **Poison**, **Wilderness Level** and **Status Effects**, from the plugin's `activePrayers`, `bank`, `slayer` and `status`. Effects that have ended, and the effects, poison, wilderness level and prayers of an offline account, are left out.
+- **Slayer events:** `slayerTaskAssigned` and `slayerTaskComplete` get a readable summary in the event history.
+
+### Changed
+
+- Adding the integration now asks where the data comes from: a paired RuneLite client (as before) or a hub.
+
+### Fixed
+
+- **DeviceInfo deprecation:** Home Assistant 2026.12 logs that the integration "reads `DeviceInfo.__required_keys__`", which stops working in 2027.12. The integration now reads the dataclass's fields on 2026.12 and later.
+
+## 3.2.0
+
+### Added
+
 - **Inventory slots:** each item in the **Inventory** sensor's `items` keeps the `inventorySlot` (0–27) the HA Exporter plugin sends, so a dashboard can show the items where they are in game, empty slots included. Payloads from plugin versions without the field, or with an invalid slot, keep working: those items have no `inventorySlot` key (#47).
 - **Game icons:** item, skill and equipment-slot icons from the icon CDN (https://icons.scapekeeper.com). Skill sensors, **Last Loot** and **Last Collection Log** show the icon as their entity picture. Inventory, equipment, loot and death items have an `icon` attribute (the right stack for coins and other stackables), and **Equipment** has `slot_icons` with the empty-slot silhouettes. The new **Icon URL** option points at a mirror, or turns icons off when it is empty. Both example dashboards show the icons.
 - **NOTICE and CITATION.cff:** the integration stays Apache-2.0; a `NOTICE` file (which redistributions and derivative works must keep, Apache-2.0 §4(d)) now asks for credit to RedFirebreak, and `CITATION.cff` gives the repository GitHub's "Cite this repository" button. The README has a License section.

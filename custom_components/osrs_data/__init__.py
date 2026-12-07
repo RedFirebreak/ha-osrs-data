@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
+
 import voluptuous as vol
 
 from datetime import datetime, timedelta, timezone
@@ -24,7 +26,10 @@ from .api import (
     OsrsPairCodeView,
     OsrsPairView,
     _build_save_payload,
+    _schedule_save,
+    handle_plugin_event,
 )
+from .account_store import SOURCE_HUB
 from .const import (
     DOMAIN,
     DATA_ACCOUNT_STORE,
@@ -40,6 +45,11 @@ from .const import (
     CONF_DEDUPE_TTL,
     CONF_PRESENCE_TIMEOUT,
     CONF_ICONS_BASE_URL,
+    CONF_HUB_API_KEY,
+    CONF_HUB_POLL_INTERVAL,
+    CONF_HUB_URL,
+    DATA_HUB,
+    DEFAULT_HUB_POLL_INTERVAL,
     DEFAULT_DEATH_LIMIT,
     DEFAULT_LOOT_LIMIT,
     DEFAULT_HISTORY_LIMIT,
@@ -49,6 +59,7 @@ from .const import (
     PRESENCE_CHECK_INTERVAL,
     PRESENCE_TIMEOUT,
     SIGNAL_ACCOUNT_UPDATED,
+    SIGNAL_HUB_UPDATED,
 )
 from .dedupe import EventDedupeCache
 from .device import receiver_device_info
@@ -278,6 +289,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """
         now = datetime.now(timezone.utc)
         for acct in account_store.accounts:
+            if acct.source == SOURCE_HUB:
+                # The hub times its clients out itself (its ``online``).
+                continue
             if acct.is_online and acct.last_seen is not None:
                 elapsed = (now - acct.last_seen).total_seconds()
                 if elapsed > acct.presence_timeout:
@@ -320,12 +334,73 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             async_track_time_interval(hass, _schedule_icon_refresh, ICONS_REFRESH_INTERVAL)
         )
 
+    # ── Hub mode: read accounts from a Scapekeeper hub ─────────────
+    hub_url = entry.data.get(CONF_HUB_URL)
+    hub_key = entry.data.get(CONF_HUB_API_KEY)
+    if hub_url and hub_key:
+        _start_hub(hass, entry, stored)
+
     # Fire dispatcher signals for restored accounts so sensor entities
     # are re-created with their persisted values.
     for acct in account_store.accounts:
         async_dispatcher_send(hass, SIGNAL_ACCOUNT_UPDATED, acct.account_hash)
 
     return True
+
+
+def _start_hub(hass: HomeAssistant, entry: ConfigEntry, stored: Any) -> None:
+    """Start polling the configured hub in the background (see hub.py)."""
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    from .hub import HubClient, HubPoller, HubState
+
+    entry_data = hass.data[DOMAIN][entry.entry_id]
+    account_store = entry_data[DATA_ACCOUNT_STORE]
+    state = HubState(entry.data[CONF_HUB_URL])
+    if isinstance(stored, dict):
+        state.load_dict(stored.get("hub"))
+    entry_data[DATA_HUB] = state
+    client = HubClient(
+        async_get_clientsession(hass), entry.data[CONF_HUB_URL], entry.data[CONF_HUB_API_KEY]
+    )
+
+    @callback
+    def _accounts_changed(accounts: list) -> None:
+        for acct in accounts:
+            async_dispatcher_send(hass, SIGNAL_ACCOUNT_UPDATED, acct.account_hash)
+        _schedule_save(entry_data)
+
+    @callback
+    def _event(acct: Any, event: dict) -> None:
+        handle_plugin_event(
+            hass,
+            event,
+            acct.player_name,
+            acct.account_hash,
+            datetime.now(timezone.utc).isoformat(),
+            acct,
+            entry_data.get(DATA_EVENT_DEDUPE_CACHE),
+            entry_data.get(DATA_HISTORY_STORE),
+        )
+        async_dispatcher_send(hass, SIGNAL_ACCOUNT_UPDATED, acct.account_hash)
+        _schedule_save(entry_data)
+
+    @callback
+    def _state_changed() -> None:
+        async_dispatcher_send(hass, SIGNAL_HUB_UPDATED)
+        _schedule_save(entry_data)
+
+    poller = HubPoller(
+        client,
+        state,
+        account_store,
+        int(entry.data.get(CONF_HUB_POLL_INTERVAL, DEFAULT_HUB_POLL_INTERVAL)),
+        _accounts_changed,
+        _event,
+        _state_changed,
+    )
+    entry.async_create_background_task(hass, poller.run(), f"{DOMAIN} hub")
+    _LOGGER.info("Reading OSRS accounts from the hub at %s", state.url)
 
 
 def _history_entries(

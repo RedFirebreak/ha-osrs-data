@@ -6,6 +6,8 @@ import logging
 import re
 from typing import Any
 
+from datetime import datetime, timezone
+
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -18,8 +20,10 @@ from .const import (
     DATA_ACCOUNT_STORE,
     DATA_HISTORY_STORE,
     DATA_ICON_RESOLVER,
+    DATA_HUB,
     DATA_RECEIVER_DEVICE_ID,
     SIGNAL_ACCOUNT_UPDATED,
+    SIGNAL_HUB_UPDATED,
 )
 from .device import receiver_device_info, via_receiver_device
 from .icons import IconResolver
@@ -80,6 +84,9 @@ async def async_setup_entry(
             new_entities.append(OsrsLastDeathSensor(entry, state, slug))
             new_entities.append(OsrsLastLootSensor(entry, state, slug))
             new_entities.append(OsrsLastCollectionLogSensor(entry, state, slug))
+            new_entities.extend(
+                sensor_class(entry, state, slug) for sensor_class in PLUGIN_16_SENSORS
+            )
 
         # Create detail sensors for any new keys (skill xp & level)
         for key in state.detail_sensors:
@@ -121,15 +128,30 @@ class OsrsStatusSensor(SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return API endpoints for setup."""
-        return {
+        """Return API endpoints for setup, and the hub connection's state."""
+        attrs: dict[str, Any] = {
             "events_endpoint": "/api/osrs-data/events",
             "pair_endpoint": "/api/osrs-data/pair",
         }
+        hub = (_entry_data(self) or {}).get(DATA_HUB)
+        if hub is not None:
+            attrs.update(hub.attributes())
+        return attrs
 
     @property
     def device_info(self):
         return receiver_device_info(self._entry)
+
+    @callback
+    def _handle_hub_update(self) -> None:
+        self.async_write_ha_state()
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, SIGNAL_HUB_UPDATED, self._handle_hub_update
+            )
+        )
 
 
 # ── Per-account device helpers ──────────────────────────────────────
@@ -1085,3 +1107,284 @@ class OsrsEventTotalSensor(SensorEntity):
                 self.hass, SIGNAL_ACCOUNT_UPDATED, self._handle_update
             )
         )
+
+
+# ── Plugin 1.6 sensors: prayers, bank, slayer, status ─────────────
+
+
+def _ms_to_iso(value: Any) -> str | None:
+    """Epoch millis → ISO UTC, or None."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000, tz=timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+class _AccountSensor(SensorEntity):
+    """An account sensor that follows the account's updates.
+
+    Subclasses set ``_attr_name``, ``_key`` (the unique_id suffix) and
+    ``_section`` (the parsed section whose ``received`` flag they show).
+    """
+
+    _attr_has_entity_name = True
+    _key: str = ""
+    _section: str | None = None
+
+    def __init__(self, entry: ConfigEntry, state: AccountState, slug: str) -> None:
+        self._entry = entry
+        self._state = state
+        self._attr_unique_id = f"{state.account_hash}_{self._key}"
+
+    def _base_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self._section is not None:
+            attrs["received"] = self._section in self._state.received_sections
+        if self._state.last_update:
+            attrs["last_update"] = self._state.last_update
+        return attrs
+
+    @property
+    def device_info(self) -> dict[str, Any]:
+        return _account_device_info(self)
+
+    @callback
+    def _handle_update(self, account_hash: str) -> None:
+        if account_hash == self._state.account_hash:
+            self.async_write_ha_state()
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, SIGNAL_ACCOUNT_UPDATED, self._handle_update
+            )
+        )
+
+
+class OsrsActivePrayersSensor(_AccountSensor):
+    """Number of prayers that are on; ``prayers`` names them."""
+
+    _attr_name = "Active Prayers"
+    _attr_icon = "mdi:hands-pray"
+    _key = "active_prayers"
+    _section = "activePrayers"
+
+    @property
+    def native_value(self) -> int | None:
+        prayers = self._state.current_prayers
+        return None if prayers is None else len(prayers)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        prayers = self._state.current_prayers or []
+        attrs = {"prayers": prayers, **self._base_attributes()}
+        icons = _icon_resolver(self)
+        if icons is not None:
+            attrs["prayer_icons"] = {p: icons.prayer_url(p) for p in prayers}
+        return attrs
+
+
+class OsrsBankValueSensor(_AccountSensor):
+    """The bank's GE value as the plugin last read it (when the bank was open)."""
+
+    _attr_name = "Bank Value"
+    _attr_icon = "mdi:bank"
+    _attr_native_unit_of_measurement = "gp"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _key = "bank_value"
+    _section = "bank"
+
+    @property
+    def native_value(self) -> int | None:
+        bank = self._state.bank
+        return bank.get("value") if bank else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = self._base_attributes()
+        bank = self._state.bank
+        if bank:
+            attrs["read_at"] = _ms_to_iso(bank.get("readAt"))
+        return attrs
+
+
+class OsrsSlayerTaskSensor(_AccountSensor):
+    """The slayer task (``none`` between tasks), with points and streaks."""
+
+    _attr_name = "Slayer Task"
+    _attr_icon = "mdi:sword-cross"
+    _key = "slayer_task"
+    _section = "slayer"
+
+    @property
+    def native_value(self) -> str | None:
+        slayer = self._state.slayer
+        if slayer is None:
+            return None
+        return slayer.get("task") or "none"
+
+    @property
+    def entity_picture(self) -> str | None:
+        icons = _icon_resolver(self)
+        return icons.skill_url("slayer") if icons else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = self._base_attributes()
+        slayer = self._state.slayer
+        if not slayer:
+            return attrs
+        remaining, amount = slayer.get("remaining"), slayer.get("amount")
+        streaks = slayer.get("streaks") or {}
+        attrs.update({
+            "location": slayer.get("location"),
+            "remaining": remaining,
+            "amount": amount,
+            "killed": (
+                amount - remaining
+                if isinstance(amount, int) and isinstance(remaining, int)
+                else None
+            ),
+            "points": slayer.get("points"),
+            "streak": streaks.get("normal"),
+            "wilderness_streak": streaks.get("wilderness"),
+            "mortimer_streak": streaks.get("mortimer"),
+        })
+        return attrs
+
+
+class _StatusSensor(_AccountSensor):
+    """A sensor on ``player.status`` as it stands now (see AccountState)."""
+
+    _section = "status"
+
+    def _status(self) -> dict[str, Any] | None:
+        return self._state.current_status()
+
+
+class OsrsRunEnergySensor(_StatusSensor):
+    _attr_name = "Run Energy"
+    _attr_icon = "mdi:run"
+    _attr_native_unit_of_measurement = "%"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _key = "run_energy"
+
+    @property
+    def native_value(self) -> int | None:
+        status = self._status()
+        return status.get("runEnergy") if status else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = self._base_attributes()
+        status = self._status()
+        if status:
+            attrs["running"] = status.get("running")
+        return attrs
+
+
+class OsrsSpecialAttackSensor(_StatusSensor):
+    _attr_name = "Special Attack"
+    _attr_icon = "mdi:lightning-bolt"
+    _attr_native_unit_of_measurement = "%"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _key = "special_attack"
+
+    @property
+    def native_value(self) -> int | None:
+        status = self._status()
+        return status.get("specialAttack") if status else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self._base_attributes()
+
+
+class OsrsPoisonSensor(_StatusSensor):
+    """``none``, ``poison`` or ``venom``; ``damage`` is the next hit."""
+
+    _attr_name = "Poison"
+    _attr_icon = "mdi:bottle-tonic-skull"
+    _key = "poison"
+
+    @property
+    def native_value(self) -> str | None:
+        status = self._status()
+        if not status:
+            return None
+        return (status.get("poison") or {}).get("type", "none")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = self._base_attributes()
+        status = self._status()
+        if status:
+            attrs["damage"] = (status.get("poison") or {}).get("damage")
+        return attrs
+
+
+class OsrsWildernessLevelSensor(_StatusSensor):
+    """The wilderness level; 0 outside it."""
+
+    _attr_name = "Wilderness Level"
+    _attr_icon = "mdi:skull-crossbones"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _key = "wilderness_level"
+
+    @property
+    def native_value(self) -> int | None:
+        status = self._status()
+        if not status:
+            return None
+        return status.get("wilderness") or 0
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = self._base_attributes()
+        status = self._status()
+        if status:
+            attrs["in_wilderness"] = bool(status.get("wilderness"))
+        return attrs
+
+
+class OsrsStatusEffectsSensor(_StatusSensor):
+    """Number of effects running (potions, immunities, teleblock, …)."""
+
+    _attr_name = "Status Effects"
+    _attr_icon = "mdi:flask"
+    _key = "status_effects"
+
+    @property
+    def native_value(self) -> int | None:
+        status = self._status()
+        return None if status is None else len(status.get("effects") or [])
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = self._base_attributes()
+        status = self._status()
+        attrs["effects"] = [
+            {
+                "id": effect.get("id"),
+                "name": effect.get("name"),
+                "ends_at": _ms_to_iso(effect.get("endsAt")),
+                "precision": effect.get("precision"),
+            }
+            for effect in ((status or {}).get("effects") or [])
+        ]
+        return attrs
+
+
+# Created for every account, next to the sensors above.
+PLUGIN_16_SENSORS: tuple[type[_AccountSensor], ...] = (
+    OsrsActivePrayersSensor,
+    OsrsBankValueSensor,
+    OsrsSlayerTaskSensor,
+    OsrsRunEnergySensor,
+    OsrsSpecialAttackSensor,
+    OsrsPoisonSensor,
+    OsrsWildernessLevelSensor,
+    OsrsStatusEffectsSensor,
+)
