@@ -50,9 +50,9 @@ X-Osrs-Exporter-Version: 1.4
         },
         "inventory": {
             "items": [
-                { "name": "Abyssal whip", "gePrice": 1500000, "haPrice": 72000, "quantity": 1 },
-                { "name": "Shark", "gePrice": 800, "haPrice": 600, "quantity": 10 },
-                { "name": "Super combat potion(4)", "gePrice": 12000, "haPrice": 5000, "quantity": 3 }
+                { "name": "Abyssal whip", "gePrice": 1500000, "haPrice": 72000, "quantity": 1, "inventorySlot": 0 },
+                { "name": "Shark", "gePrice": 800, "haPrice": 600, "quantity": 10, "inventorySlot": 1 },
+                { "name": "Super combat potion(4)", "gePrice": 12000, "haPrice": 5000, "quantity": 3, "inventorySlot": 4 }
             ]
         },
         "health": {

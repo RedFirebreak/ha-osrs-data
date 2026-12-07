@@ -174,6 +174,45 @@ class TestInventoryParsing:
         assert result is not None
         assert len(result["inventory"]) == 28
 
+    def test_inventory_slot_kept(self):
+        items = [
+            {"id": 4151, "name": "Abyssal whip", "quantity": 1, "inventorySlot": 0},
+            {"id": 254, "name": "Tarromin", "quantity": 4, "inventorySlot": 12},
+            {"id": 995, "name": "Coins", "quantity": 100, "inventorySlot": 27},
+        ]
+        result = parse({"player": {"name": "P", "inventory": {"items": items}}})
+        assert result is not None
+        assert [item["inventorySlot"] for item in result["inventory"]] == [0, 12, 27]
+        assert result["inventory"][1]["name"] == "Tarromin"
+
+    def test_inventory_slot_missing_or_invalid_is_left_out(self):
+        items = [
+            {"name": "Old plugin", "quantity": 1},
+            {"name": "Too high", "quantity": 1, "inventorySlot": 28},
+            {"name": "Negative", "quantity": 1, "inventorySlot": -1},
+            {"name": "String", "quantity": 1, "inventorySlot": "3"},
+            {"name": "Float", "quantity": 1, "inventorySlot": 3.0},
+            {"name": "Bool", "quantity": 1, "inventorySlot": True},
+            {"name": "Null", "quantity": 1, "inventorySlot": None},
+        ]
+        result = parse({"player": {"name": "P", "inventory": {"items": items}}})
+        assert result is not None
+        assert len(result["inventory"]) == len(items)
+        assert all("inventorySlot" not in item for item in result["inventory"])
+
+    def test_equipment_has_no_inventory_slot(self):
+        payload = {
+            "player": {
+                "name": "P",
+                "equipment": {
+                    "items": [{"name": "Fire cape", "equipmentSlot": "CAPE", "inventorySlot": 3}]
+                },
+            }
+        }
+        result = parse(payload)
+        assert result is not None
+        assert "inventorySlot" not in result["equipment"]["CAPE"]
+
     def test_empty_inventory(self):
         result = parse({"player": {"name": "P", "inventory": {"items": []}}})
         assert result is not None

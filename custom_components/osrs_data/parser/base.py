@@ -28,6 +28,8 @@ EQUIPMENT_SLOTS: tuple[str, ...] = (
     "SHIELD",
 )
 
+INVENTORY_SIZE = 28
+
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -52,6 +54,24 @@ def _parse_item(item: dict[str, Any]) -> dict[str, Any]:
     for field in ("gePrice", "haPrice", "quantity"):
         value = item.get(field, 0)
         parsed[field] = value if _is_number(value) else 0
+    return parsed
+
+
+def _parse_inventory_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Normalize one inventory item, keeping its slot when the plugin sent one.
+
+    ``inventorySlot`` is 0-27, left to right then top to bottom (row =
+    slot // 4, column = slot % 4). The plugin leaves empty slots out, so
+    the slot is the only way to tell where an item sits. Payloads from
+    plugin versions without it, or with an out-of-range value, get no
+    ``inventorySlot`` key.
+    """
+    parsed = _parse_item(item)
+    slot = item.get("inventorySlot")
+    if _is_int(slot) and 0 <= slot < INVENTORY_SIZE:
+        parsed["inventorySlot"] = slot
+    elif slot is not None:
+        _skip("inventorySlot", slot)
     return parsed
 
 
@@ -143,7 +163,9 @@ def parse(payload: dict[str, Any]) -> dict[str, Any] | None:
     # ── Inventory (max 28 slots) ─────────────────────────────────────
     inv_data = _object_section(player, "inventory")
     if inv_data is not None and (inv_items := _parse_items("inventory", inv_data)) is not None:
-        result["inventory"] = [_parse_item(item) for item in inv_items[:28]]
+        result["inventory"] = [
+            _parse_inventory_item(item) for item in inv_items[:INVENTORY_SIZE]
+        ]
 
     # ── Equipment — normalise to per-slot dict ───────────────────────
     equip_data = _object_section(player, "equipment")
