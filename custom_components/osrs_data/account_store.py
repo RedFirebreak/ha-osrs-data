@@ -32,7 +32,21 @@ SNAPSHOT_SECTIONS: dict[str, str] = {
     "prayerPoints": "prayer_points",
     "location": "location",
     "spellbook": "spellbook",
+    # Plugin 1.6.x
+    "activePrayers": "active_prayers",
+    "bank": "bank",
+    "slayer": "slayer",
+    "status": "status",
 }
+
+# The sections stored data from before ``received_sections`` existed had.
+_LEGACY_SECTIONS = frozenset(
+    {"inventory", "equipment", "health", "prayerPoints", "location", "spellbook"}
+)
+
+# Where an account's latest snapshot came from.
+SOURCE_PLUGIN = "plugin"
+SOURCE_HUB = "hub"
 
 
 def _normalize_player_name(name: str) -> str:
@@ -47,6 +61,14 @@ def _as_epoch_ms(value: Any) -> int | None:
     if value <= 0:
         return None
     return int(value)
+
+
+def _dict_or_none(value: Any) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) else None
+
+
+def _list_or_none(value: Any) -> list[Any] | None:
+    return value if isinstance(value, list) else None
 
 
 def _now_ms() -> int:
@@ -132,6 +154,19 @@ class AccountState:
         # Spellbook: {id: int, name: str}
         self.spellbook: dict[str, Any] = {"id": 0, "name": ""}
 
+        # Names of RuneLite ``Prayer`` constants that are on; None until sent
+        self.active_prayers: list[str] | None = None
+
+        # Bank GE value as last read: {value, readAt (epoch ms)}; None until sent
+        self.bank: dict[str, Any] | None = None
+
+        # Slayer task, points and streaks (see parser._parse_slayer)
+        self.slayer: dict[str, Any] | None = None
+
+        # Run energy, special attack, poison, wilderness and effects
+        # (see parser._parse_status)
+        self.status: dict[str, Any] | None = None
+
         # SNAPSHOT_SECTIONS keys that the latest applied snapshot contained
         self.received_sections: set[str] = set()
 
@@ -175,6 +210,12 @@ class AccountState:
         # with snapshots from the same device.
         self.device_payload_ts: dict[str, int] = {}
 
+        # Hub mode: the hub's id for this account, the source of the latest
+        # applied snapshot, and when a paired client last sent one directly.
+        self.hub_account_id: str | None = None
+        self.source: str | None = None
+        self.last_direct_at: datetime | None = None
+
     def is_stale(self, payload_ts: Any, device_id: str | None = None) -> bool:
         """Return True if *payload_ts* is older than *device_id*'s last snapshot."""
         ts = _snapshot_ts(payload_ts)
@@ -198,8 +239,17 @@ class AccountState:
         parsed: dict[str, Any],
         player_name: str | None = None,
         device_id: str | None = None,
+        source: str = SOURCE_PLUGIN,
     ) -> None:
-        """Update from parsed base JSON player data."""
+        """Update from parsed base JSON player data.
+
+        *source* is ``SOURCE_PLUGIN`` for a payload a paired client sent,
+        or ``SOURCE_HUB`` for one built from the hub's snapshot (see
+        hub.py). A hub snapshot carries ``online``, which decides presence.
+        """
+        self.source = source
+        if source == SOURCE_PLUGIN:
+            self.last_direct_at = datetime.now(timezone.utc)
         if player_name:
             self._set_player_name(player_name)
 
@@ -265,6 +315,13 @@ class AccountState:
                 elif etype_upper == "LOGIN":
                     self.is_online = True
                     self.offline_reason = "online"
+
+        # The hub says whether the account is online; it timed the client
+        # out (or saw it log out) itself.
+        hub_online = parsed.get("online")
+        if source == SOURCE_HUB and isinstance(hub_online, bool) and not hub_online:
+            self.is_online = False
+            self.offline_reason = "offline"
 
         # Update skills and detail sensors — skipped on Leagues/DMM/etc.
         # worlds so their separate stats don't overwrite main-game values.
@@ -334,6 +391,39 @@ class AccountState:
             self.last_loot = stamped
         elif event_type == "COLLECTIONLOG":
             self.last_collection_log = stamped
+
+    # ── Live state, as of now ───────────────────────────────────────
+
+    @property
+    def current_prayers(self) -> list[str] | None:
+        """Prayers that are on: none while offline, None until ever sent."""
+        if self.active_prayers is None:
+            return None
+        return list(self.active_prayers) if self.is_online else []
+
+    def current_status(self, now_ms: int | None = None) -> dict[str, Any] | None:
+        """The status as it stands now (None until the plugin sent one).
+
+        Effects whose ``endsAt`` has passed are left out. While offline
+        there are no effects, no poison and no wilderness level; run
+        energy and special attack keep their last value (as on the hub,
+        D-143).
+        """
+        if self.status is None:
+            return None
+        now_ms = _now_ms() if now_ms is None else now_ms
+        status = dict(self.status)
+        if not self.is_online:
+            status["effects"] = []
+            status["poison"] = {"type": "none", "damage": None}
+            status["wilderness"] = None
+            return status
+        status["effects"] = [
+            effect
+            for effect in self.status.get("effects") or []
+            if isinstance(effect, dict) and effect.get("endsAt", 0) > now_ms
+        ]
+        return status
 
     # ── Computed aggregates ─────────────────────────────────────────
 
@@ -417,6 +507,12 @@ class AccountState:
             "plugin_version": self.plugin_version,
             "last_payload_ts": self.last_payload_ts,
             "device_payload_ts": self.device_payload_ts,
+            "active_prayers": self.active_prayers,
+            "bank": self.bank,
+            "slayer": self.slayer,
+            "status": self.status,
+            "hub_account_id": self.hub_account_id,
+            "source": self.source,
         }
 
     def load_dict(self, data: dict[str, Any]) -> None:
@@ -439,8 +535,16 @@ class AccountState:
         self.received_sections = (
             {s for s in received if s in SNAPSHOT_SECTIONS}
             if isinstance(received, list)
-            else set(SNAPSHOT_SECTIONS)
+            else set(_LEGACY_SECTIONS)
         )
+        self.active_prayers = _list_or_none(data.get("active_prayers"))
+        self.bank = _dict_or_none(data.get("bank"))
+        self.slayer = _dict_or_none(data.get("slayer"))
+        self.status = _dict_or_none(data.get("status"))
+        hub_id = data.get("hub_account_id")
+        self.hub_account_id = hub_id if isinstance(hub_id, str) and hub_id else None
+        source = data.get("source")
+        self.source = source if source in (SOURCE_PLUGIN, SOURCE_HUB) else None
         self.events = data.get("events", [])
         self.game_state = data.get("game_state", "UNKNOWN")
         self.detail_sensors = data.get("detail_sensors", {})
@@ -490,7 +594,43 @@ class AccountStore:
         self._by_key: dict[str, AccountState] = {}
         self._by_name: dict[str, AccountState] = {}
         self._by_plugin_hash: dict[str, AccountState] = {}
+        self._by_hub_id: dict[str, AccountState] = {}
         self._presence_timeout = presence_timeout
+
+    def get_or_create_hub(
+        self,
+        hub_id: str,
+        player_name: str,
+        plugin_hash: str | None = None,
+    ) -> AccountState:
+        """Look up (or create) the account the hub calls *hub_id*.
+
+        The hub's id is matched first, so an account the hub renamed stays
+        on its device. A new hub id is matched like a paired client's
+        payload: by the plugin's ``accountHash`` (the hub only shows it to
+        a service key), then by name. That joins an account that is both
+        paired directly and on the hub into one device.
+        """
+        state = self._by_hub_id.get(hub_id)
+        if state is not None:
+            return state
+        state = self.get_or_create(None, player_name, plugin_hash=plugin_hash)
+        if state.hub_account_id and state.hub_account_id != hub_id:
+            # Two hub accounts with one name (a reused name): keep them apart.
+            key = self._unused_key(_normalize_player_name(player_name))
+            state = AccountState(
+                account_hash=key,
+                player_name=player_name,
+                presence_timeout=self._presence_timeout,
+            )
+            self._by_key[key] = state
+        state.hub_account_id = hub_id
+        self._by_hub_id[hub_id] = state
+        return state
+
+    def find_by_hub_id(self, hub_id: str) -> AccountState | None:
+        """Return the account the hub calls *hub_id*, if known."""
+        return self._by_hub_id.get(hub_id)
 
     def get_or_create(
         self,
@@ -620,3 +760,5 @@ class AccountStore:
             self._by_name[_normalize_player_name(state.player_name)] = state
             if state.plugin_account_hash:
                 self._by_plugin_hash[state.plugin_account_hash] = state
+            if state.hub_account_id:
+                self._by_hub_id[state.hub_account_id] = state

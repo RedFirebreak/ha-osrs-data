@@ -7,6 +7,8 @@ URL contract (see the osrs-icons README):
 - ``/skills/{skill}.png``: lowercase skill name; there is no "overall".
 - ``/slots/{slot}.png``: empty equipment-slot silhouette, RuneLite's
   ``EquipmentInventorySlot`` in lowercase.
+- ``/prayers/{prayer}.png``: lit prayer icon, RuneLite's ``Prayer`` name
+  in lowercase (``piety``, ``rp_trinitas``).
 - ``/data/stacks.json``: ``{"995": [[2, 996], ..., [10000, 1004]]}``,
   quantity breakpoints and the variant item id, sorted by breakpoint.
 
@@ -141,6 +143,15 @@ class IconResolver:
             return None
         slug = slot.strip().lower()
         return f"{self.base}/slots/{slug}.png" if slug in SLOTS else None
+
+    def prayer_url(self, prayer: Any) -> str | None:
+        """'PIETY' → /prayers/piety.png (the lit prayer-book icon)."""
+        if self.base is None or not isinstance(prayer, str) or not prayer.strip():
+            return None
+        slug = prayer.strip().lower()
+        if not slug.replace("_", "").isalnum():
+            return None
+        return f"{self.base}/prayers/{slug}.png"
 
     async def async_refresh(self, session: aiohttp.ClientSession) -> bool:
         """Fetch ``{base}/data/stacks.json``.

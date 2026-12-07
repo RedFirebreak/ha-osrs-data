@@ -10,6 +10,7 @@ version is 2026.2.2 (``hacs.json``).
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 from contextlib import contextmanager
@@ -134,6 +135,17 @@ class _DeviceInfo2026_9(TypedDict, total=False):
     name: str | None
     sw_version: str | None
     via_device_id: str
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class _DeviceInfo2026_12:
+    """Home Assistant 2026.12 made ``DeviceInfo`` a dataclass; reading its
+    TypedDict keys logs a deprecation (it stops working in 2027.12)."""
+
+    identifiers: set[tuple[str, str]] | None = None
+    name: str | None = None
+    via_device_id: str | None = None
+    via_device: tuple[str, str] | None = None
 
 
 class _DeviceRegistry:
@@ -291,7 +303,9 @@ def _account_entities(entry: MagicMock, hass: MagicMock | None) -> list[Any]:
 
 
 VERSIONS_WITH_VIA_DEVICE_ID = pytest.mark.parametrize(
-    "device_info", [_DeviceInfo2026_8, _DeviceInfo2026_9], ids=["2026.8", "2026.9"]
+    "device_info",
+    [_DeviceInfo2026_8, _DeviceInfo2026_9, _DeviceInfo2026_12],
+    ids=["2026.8", "2026.9", "2026.12"],
 )
 ALL_VERSIONS = pytest.mark.parametrize(
     ("device_info", "registry_class"),

@@ -6,6 +6,7 @@ A config entry has one "OSRS Data" receiver device. Every account gets an
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -33,8 +34,13 @@ def _has_via_device_id() -> bool:
     identifier), which 2027.8 removes. Versions before 2026.8 only take
     ``via_device``.
     """
-    # The keys of the TypedDict, read without evaluating its annotations.
     device_info = dr.DeviceInfo
+    # Home Assistant 2026.12 made DeviceInfo a dataclass, and logs that
+    # reading the TypedDict's keys on it stops working in 2027.12.
+    if dataclasses.is_dataclass(device_info):
+        return any(f.name == "via_device_id" for f in dataclasses.fields(device_info))
+    # Before: the keys of the TypedDict, read without evaluating its
+    # annotations.
     keys = getattr(device_info, "__required_keys__", frozenset()) | getattr(
         device_info, "__optional_keys__", frozenset()
     )

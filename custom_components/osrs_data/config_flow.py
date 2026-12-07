@@ -25,8 +25,68 @@ from .const import (
     DEFAULT_DEDUPE_TTL,
     DEFAULT_ICONS_BASE_URL,
     PRESENCE_TIMEOUT,
+    CONF_HUB_API_KEY,
+    CONF_HUB_POLL_INTERVAL,
+    CONF_HUB_URL,
+    DEFAULT_HUB_POLL_INTERVAL,
+    MAX_HUB_POLL_INTERVAL,
+    MIN_HUB_POLL_INTERVAL,
 )
 from .pairing import _generate_pairing_code
+
+
+async def _validate_hub(hass, user_input: dict) -> tuple[dict | None, str | None]:
+    """Check a hub address and API key with ``GET /api/v1/me``.
+
+    Returns (the entry data for the hub, None) or (None, an error key).
+    """
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    from .hub import STATUS_UNAUTHORIZED, HubClient, HubError, normalize_hub_url
+
+    url = normalize_hub_url(user_input.get(CONF_HUB_URL, ""))
+    key = user_input.get(CONF_HUB_API_KEY, "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return None, "invalid_hub_url"
+    if not key:
+        return None, "invalid_hub_key"
+    try:
+        me = await HubClient(async_get_clientsession(hass), url, key).me()
+    except HubError as err:
+        _LOGGER.debug("Hub check failed: %s", err)
+        return None, "invalid_hub_key" if err.status == STATUS_UNAUTHORIZED else "cannot_connect_hub"
+    categories = (me.get("key") or {}).get("categories") or []
+    if "activity" not in categories:
+        # Without it the hub doesn't say who is online.
+        return None, "hub_key_needs_activity"
+    return {
+        CONF_HUB_URL: url,
+        CONF_HUB_API_KEY: key,
+        CONF_HUB_POLL_INTERVAL: user_input.get(
+            CONF_HUB_POLL_INTERVAL, DEFAULT_HUB_POLL_INTERVAL
+        ),
+    }, None
+
+
+# hassfest refuses URLs in strings.json: they come in as placeholders.
+HUB_PLACEHOLDERS = {"example_url": "https://yourclan.scapekeeper.com"}
+
+
+def _hub_schema(defaults: dict) -> vol.Schema:
+    return vol.Schema({
+        vol.Optional(
+            CONF_HUB_URL,
+            description={"suggested_value": defaults.get(CONF_HUB_URL, "")},
+        ): str,
+        vol.Optional(
+            CONF_HUB_API_KEY,
+            description={"suggested_value": defaults.get(CONF_HUB_API_KEY, "")},
+        ): str,
+        vol.Optional(
+            CONF_HUB_POLL_INTERVAL,
+            default=defaults.get(CONF_HUB_POLL_INTERVAL, DEFAULT_HUB_POLL_INTERVAL),
+        ): vol.All(int, vol.Range(min=MIN_HUB_POLL_INTERVAL, max=MAX_HUB_POLL_INTERVAL)),
+    })
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,10 +110,35 @@ class OsrsDataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_show_form(step_id="user", data_schema=schema)
 
         self._device_name = user_input.get(CONF_TITLE, "OSRS Data")
-        return await self.async_step_pair()
+        return await self.async_step_connect()
+
+    async def async_step_connect(self, user_input=None):
+        """Step 2: pair a RuneLite client, or read accounts from a hub."""
+        return self.async_show_menu(step_id="connect", menu_options=["pair", "hub"])
+
+    async def async_step_hub(self, user_input=None):
+        """Step 2b: a Scapekeeper hub's address and an API key for it.
+
+        RuneLite clients can still be paired later from the options.
+        """
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            hub_data, error = await _validate_hub(self.hass, user_input)
+            if hub_data is not None:
+                return self.async_create_entry(
+                    title=self._device_name,
+                    data={CONF_TITLE: self._device_name, **hub_data},
+                )
+            errors["base"] = error
+        return self.async_show_form(
+            step_id="hub",
+            data_schema=_hub_schema(user_input or {}),
+            errors=errors,
+            description_placeholders=HUB_PLACEHOLDERS,
+        )
 
     async def async_step_pair(self, user_input=None):
-        """Step 2: Show a pairing code for the RuneLite client.
+        """Step 2a: Show a pairing code for the RuneLite client.
 
         The pair API endpoint needs to be available for RuneLite to call
         while this step is displayed.  We register it here (guarded) and
@@ -155,7 +240,39 @@ class OsrsDataOptionsFlow(config_entries.OptionsFlow):
         """Present a menu: pair a new client, or edit settings."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["pair_client", "settings"],
+            menu_options=["pair_client", "hub", "settings"],
+        )
+
+    async def async_step_hub(self, user_input=None):
+        """Connect to a hub, change the connection, or remove it.
+
+        The hub settings live in the entry's data; saving them reloads the
+        integration. An empty address removes the hub: its accounts stay,
+        as devices that no longer update.
+        """
+        errors: dict[str, str] = {}
+        entry = self.config_entry
+        if user_input is not None:
+            if not user_input.get(CONF_HUB_URL, "").strip():
+                data = {
+                    k: v
+                    for k, v in entry.data.items()
+                    if k not in (CONF_HUB_URL, CONF_HUB_API_KEY, CONF_HUB_POLL_INTERVAL)
+                }
+                self.hass.config_entries.async_update_entry(entry, data=data)
+                return self.async_create_entry(title="", data=dict(entry.options))
+            hub_data, error = await _validate_hub(self.hass, user_input)
+            if hub_data is not None:
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, **hub_data}
+                )
+                return self.async_create_entry(title="", data=dict(entry.options))
+            errors["base"] = error
+        return self.async_show_form(
+            step_id="hub",
+            data_schema=_hub_schema(user_input or dict(entry.data)),
+            errors=errors,
+            description_placeholders=HUB_PLACEHOLDERS,
         )
 
     async def async_step_pair_client(self, user_input=None):

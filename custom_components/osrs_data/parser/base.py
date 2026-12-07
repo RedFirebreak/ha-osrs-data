@@ -112,13 +112,122 @@ def _parse_numbers(
     return result
 
 
+def _opt_int(data: dict[str, Any], field: str) -> int | None:
+    """``data[field]`` as an int (a whole float too), or None."""
+    value = data.get(field)
+    if _is_number(value) and value == int(value):
+        return int(value)
+    if value is not None:
+        _skip(field, value)
+    return None
+
+
+def _opt_str(data: dict[str, Any], field: str) -> str | None:
+    """``data[field]`` as a non-blank string, or None."""
+    value = data.get(field)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if value is not None and not isinstance(value, str):
+        _skip(field, value)
+    return None
+
+
+def _parse_active_prayers(data: dict[str, Any]) -> list[str] | None:
+    """``{"prayers": [names]}`` → the list of RuneLite ``Prayer`` names."""
+    prayers = data.get("prayers", [])
+    if not isinstance(prayers, list):
+        _skip("activePrayers", prayers)
+        return None
+    return [p for p in prayers if isinstance(p, str) and p]
+
+
+def _parse_bank(data: dict[str, Any]) -> dict[str, Any] | None:
+    """``{"value", "readAt"}``: the bank's GE value and when it was read."""
+    value = _opt_int(data, "value")
+    if value is None:
+        return None
+    return {"value": value, "readAt": _opt_int(data, "readAt")}
+
+
+_STREAK_TYPES: tuple[str, ...] = ("normal", "wilderness", "mortimer")
+
+
+def _parse_slayer(data: dict[str, Any]) -> dict[str, Any]:
+    """The slayer task, points and streaks; ``task`` is None between tasks."""
+    raw_streaks = data.get("streaks")
+    streaks = raw_streaks if isinstance(raw_streaks, dict) else {}
+    return {
+        "task": _opt_str(data, "task"),
+        "location": _opt_str(data, "location"),
+        "remaining": _opt_int(data, "remaining"),
+        "amount": _opt_int(data, "amount"),
+        "points": _opt_int(data, "points"),
+        "streaks": {kind: _opt_int(streaks, kind) for kind in _STREAK_TYPES},
+    }
+
+
+_POISON_TYPES = frozenset({"none", "poison", "venom"})
+
+
+def _parse_status(data: dict[str, Any]) -> dict[str, Any]:
+    """Run energy, special attack, poison, wilderness level and effects.
+
+    ``wilderness`` is None outside the wilderness (and when the plugin
+    doesn't share location). Each effect keeps the plugin's ``id``,
+    ``name``, ``endsAt`` (epoch ms) and ``precision`` (ms).
+    """
+    poison = data.get("poison")
+    poison_type = "none"
+    poison_damage: int | None = None
+    if isinstance(poison, dict):
+        raw_type = poison.get("type")
+        if isinstance(raw_type, str) and raw_type.lower() in _POISON_TYPES:
+            poison_type = raw_type.lower()
+        if poison_type != "none":
+            poison_damage = _opt_int(poison, "damage")
+
+    wilderness = data.get("wilderness")
+    wilderness_level = (
+        _opt_int(wilderness, "level") if isinstance(wilderness, dict) else None
+    )
+
+    effects: list[dict[str, Any]] = []
+    raw_effects = data.get("effects", [])
+    if isinstance(raw_effects, list):
+        for effect in raw_effects:
+            if not isinstance(effect, dict):
+                continue
+            effect_id = _opt_str(effect, "id")
+            ends_at = _opt_int(effect, "endsAt")
+            if effect_id is None or ends_at is None:
+                _skip("status effect", effect)
+                continue
+            effects.append({
+                "id": effect_id,
+                "name": _opt_str(effect, "name") or effect_id,
+                "endsAt": ends_at,
+                "precision": _opt_int(effect, "precision") or 0,
+            })
+
+    running = data.get("running")
+    return {
+        "runEnergy": _opt_int(data, "runEnergy"),
+        "running": running if isinstance(running, bool) else None,
+        "specialAttack": _opt_int(data, "specialAttack"),
+        "poison": {"type": poison_type, "damage": poison_damage},
+        "wilderness": wilderness_level,
+        "effects": effects,
+    }
+
+
 def parse(payload: dict[str, Any]) -> dict[str, Any] | None:
     """Parse a base JSON payload from the Runelite plugin.
 
     Returns a normalized dict with player data, or *None* if the payload
     has no usable ``player`` (an object with a non-blank string ``name``).
-    The sections inventory, equipment, health, prayerPoints, location
-    and spellbook are only in the result when the payload has them: the
+    The sections inventory, equipment, health, prayerPoints, location,
+    spellbook, activePrayers, bank, slayer and status are only in the
+    result when the payload has them: the
     plugin's per-connection filters can leave any of them out, and a
     section of the wrong shape is left out too.
     """
@@ -200,6 +309,17 @@ def parse(payload: dict[str, Any]) -> dict[str, Any] | None:
             result["spellbook"] = {"id": spellbook_id, "name": spellbook_name}
         else:
             _skip("spellbook", spellbook_data)
+
+    # ── Plugin 1.6.x sections: prayers, bank, slayer, status ─────────
+    for section, parse_section in (
+        ("activePrayers", _parse_active_prayers),
+        ("bank", _parse_bank),
+        ("slayer", _parse_slayer),
+        ("status", _parse_status),
+    ):
+        data = _object_section(player, section)
+        if data is not None and (value := parse_section(data)) is not None:
+            result[section] = value
 
     # ── Events ─────────────────────────────────────────────────────────
     # The RuneLite plugin sends events at the root level of the payload

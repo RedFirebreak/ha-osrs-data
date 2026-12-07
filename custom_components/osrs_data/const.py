@@ -72,3 +72,19 @@ DEFAULT_LOOT_LIMIT = 100
 DEFAULT_HISTORY_LIMIT = 50
 DEFAULT_DEDUPE_TTL = 30
 DEFAULT_ICONS_BASE_URL = "https://icons.scapekeeper.com"
+
+# ── Hub mode (see hub.py) ───────────────────────────────────────────
+# A Scapekeeper hub (osrs-data-hub) that this entry reads accounts from,
+# with an API key, besides (or instead of) paired RuneLite clients.
+# Stored in ConfigEntry.data; an empty URL means no hub.
+CONF_HUB_URL = "hub_url"
+CONF_HUB_API_KEY = "hub_api_key"
+# Seconds between two reads of the hub (snapshot and events)
+CONF_HUB_POLL_INTERVAL = "hub_poll_interval"
+DEFAULT_HUB_POLL_INTERVAL = 10
+MIN_HUB_POLL_INTERVAL = 5
+MAX_HUB_POLL_INTERVAL = 300
+
+DATA_HUB = "hub"
+# Dispatcher signal: the hub connection's state changed (Status sensor)
+SIGNAL_HUB_UPDATED = f"{DOMAIN}_hub_updated"

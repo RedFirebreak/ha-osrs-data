@@ -27,6 +27,7 @@ from .const import (
     DATA_ACCOUNT_STORE,
     DATA_HISTORY_STORE,
     DATA_EVENT_DEDUPE_CACHE,
+    DATA_HUB,
     DATA_PAIR_LIMITER,
     DATA_PAIRING_STORE,
     DATA_STORE,
@@ -105,6 +106,9 @@ def _build_save_payload(entry_data: dict[str, Any]) -> dict[str, Any]:
     pairing_store = entry_data.get(DATA_PAIRING_STORE)
     if pairing_store is not None:
         save_data["paired_devices"] = pairing_store.to_dict()
+    hub_state = entry_data.get(DATA_HUB)
+    if hub_state is not None:
+        save_data["hub"] = hub_state.to_dict()
     return save_data
 
 
@@ -141,10 +145,67 @@ def _summarize_event(event_type: str, data: dict[str, Any]) -> str:
         kill_count = data.get("killCount")
         suffix = f" (KC {kill_count})" if kill_count is not None else ""
         return f"New collection log item: {item}{suffix}"
+    if event_type == "SLAYERTASKASSIGNED":
+        task = data.get("task") or "unknown task"
+        amount = data.get("amount")
+        return f"Slayer task: {amount} {task}" if amount else f"Slayer task: {task}"
+    if event_type == "SLAYERTASKCOMPLETE":
+        task = data.get("task") or "unknown task"
+        earned = data.get("pointsEarned")
+        suffix = f" (+{earned} points)" if earned else ""
+        return f"Slayer task complete: {task}{suffix}"
     name = data.get("name")
     if name:
         return f"{event_type}: {name}"
     return event_type
+
+
+def handle_plugin_event(
+    hass: HomeAssistant,
+    ev: dict[str, Any],
+    player_name: str,
+    account_id: str,
+    received_at: str,
+    acct: Any,
+    event_dedupe: Any,
+    history_store: Any,
+) -> None:
+    """Fire, count and record a single plugin event.
+
+    Used for events a paired client sends and for events read from the
+    hub (hub.py), which passes the plugin's event object on unchanged.
+    """
+    ev_type = ev.get("type", "UNKNOWN").upper()
+    # Per-event deduplication (the eventId also matches across a paired
+    # client and the hub, so an account sent both ways fires once)
+    if event_dedupe is not None and event_dedupe.is_duplicate(player_name, ev):
+        return
+    occurred_at = _event_time(ev)
+    # Fire the bus event with the raw data untouched so the public
+    # event contract (list for LEVELUP, string for CLIENTSHUTDOWN,
+    # dict for DEATH/LOOT) is preserved.
+    ev_data = ev.get("data", {})
+    hass.bus.async_fire(EVENT_TYPE, {
+        "account_name": player_name,
+        "event_type": ev_type,
+        "event_data": ev_data,
+        "event_id": ev.get("eventId") or ev.get("event_id"),
+        "occurred_at": occurred_at,
+        "received_at": received_at,
+    })
+    # Internal state + history want a dict; wrap non-dict data.
+    ev_dict = ev_data if isinstance(ev_data, dict) else {"value": ev_data}
+    # Update event totals + rich "last …" state
+    if acct is not None:
+        acct.record_game_event(ev_type, ev_dict, occurred_at)
+    # Record the typed event into the per-account history buffer
+    if history_store is not None:
+        history_store.get_or_create(account_id).record(
+            ev_type,
+            _summarize_event(ev_type, ev_dict),
+            ev_dict,
+            timestamp=occurred_at,
+        )
 
 
 def _get_entry_data(hass: HomeAssistant) -> dict[str, Any] | None:
@@ -402,7 +463,7 @@ class OsrsEventsView(HomeAssistantView):
                 # One malformed event must not fail (and so re-queue) the
                 # whole payload.
                 try:
-                    self._handle_event(
+                    handle_plugin_event(
                         hass, ev, player_name, account_id, received_at,
                         acct, event_dedupe, history_store,
                     )
@@ -423,49 +484,6 @@ class OsrsEventsView(HomeAssistantView):
             return self.json(
                 {"ok": False, "error": "Internal error while processing the data"},
                 status_code=500,
-            )
-
-    @staticmethod
-    def _handle_event(
-        hass: HomeAssistant,
-        ev: dict[str, Any],
-        player_name: str,
-        account_id: str,
-        received_at: str,
-        acct: Any,
-        event_dedupe: Any,
-        history_store: Any,
-    ) -> None:
-        """Fire, count and record a single plugin event."""
-        ev_type = ev.get("type", "UNKNOWN").upper()
-        # Per-event deduplication
-        if event_dedupe is not None and event_dedupe.is_duplicate(player_name, ev):
-            return
-        occurred_at = _event_time(ev)
-        # Fire the bus event with the raw data untouched so the public
-        # event contract (list for LEVELUP, string for CLIENTSHUTDOWN,
-        # dict for DEATH/LOOT) is preserved.
-        ev_data = ev.get("data", {})
-        hass.bus.async_fire(EVENT_TYPE, {
-            "account_name": player_name,
-            "event_type": ev_type,
-            "event_data": ev_data,
-            "event_id": ev.get("eventId") or ev.get("event_id"),
-            "occurred_at": occurred_at,
-            "received_at": received_at,
-        })
-        # Internal state + history want a dict; wrap non-dict data.
-        ev_dict = ev_data if isinstance(ev_data, dict) else {"value": ev_data}
-        # Update event totals + rich "last …" state
-        if acct is not None:
-            acct.record_game_event(ev_type, ev_dict, occurred_at)
-        # Record the typed event into the per-account history buffer
-        if history_store is not None:
-            history_store.get_or_create(account_id).record(
-                ev_type,
-                _summarize_event(ev_type, ev_dict),
-                ev_dict,
-                timestamp=occurred_at,
             )
 
 

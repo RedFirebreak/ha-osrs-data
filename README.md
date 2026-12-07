@@ -4,8 +4,8 @@
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=RedFirebreak&category=Integration&repository=ha-osrs-data)
 
-A Home Assistant custom integration that receives real-time player data from the [HA Exporter](https://github.com/xXD4rkDragonXx/runelite-homeassistant-data-exporter) RuneLite plugin and turns it into:
-- Rich sensors/entities per account (stats, inventory, equipment, health, prayer, location, spellbook)
+A Home Assistant custom integration that receives real-time player data from the [HA Exporter](https://github.com/xXD4rkDragonXx/runelite-homeassistant-data-exporter) RuneLite plugin, directly or through a [Scapekeeper hub](#hub-mode), and turns it into:
+- Rich sensors/entities per account (stats, inventory, equipment, health, prayer, location, spellbook, active prayers, bank value, slayer task, run energy, special attack, poison, wilderness level, potion effects)
 - Home Assistant events (for automations)
 - Persistent state (account data survives restarts)
 - Automatic deduplication of retried submissions
@@ -36,11 +36,37 @@ After HACS / manual installation of the integration:
 1. Go to **Settings → Devices & services → Add integration**
 2. Search for **OSRS Data**
 3. Enter a name for the integration → **Next**
-4. A **pairing code** is displayed
-5. In the **HA Exporter** RuneLite plugin, enter the code and your HA URL to pair
-6. Click **Submit** in Home Assistant — done!
+4. Choose where the data comes from:
+   - **Pair a RuneLite client**: the plugin sends to Home Assistant directly (steps 5–7).
+   - **Read accounts from a Scapekeeper hub**: see [Hub mode](#hub-mode).
+5. A **pairing code** is displayed
+6. In the **HA Exporter** RuneLite plugin, enter the code and your HA URL to pair
+7. Click **Submit** in Home Assistant — done!
+
+You can add the other one later from the integration's options (**Configure**).
 
 The plugin receives a device-specific token and uses it for all future requests. The pair response also includes your Home Assistant location name (Settings → System → General), which the plugin uses as the connection's default name.
+
+## Hub mode
+
+If your clan runs a **Scapekeeper hub** ([osrs-data-hub](https://github.com/RedFirebreak/osrs-data-hub)) and your RuneLite plugin already sends to it, Home Assistant can read your accounts from the hub instead of being paired with every RuneLite client. Home Assistant asks the hub every few seconds and keeps one connection open to it for events (Home Assistant always connects; the hub never calls Home Assistant), so **nothing has to reach your Home Assistant from the internet**.
+
+1. On the hub, open **API keys** and create a key. It needs the **Activity** category (who is online). Add **Stats**, **Events**, **Location (live)**, **Equipment** and **Inventory** for the matching sensors and events. Choose which of your accounts it reads.
+2. In Home Assistant: add the integration and pick **Read accounts from a Scapekeeper hub**, or open the existing integration's **Configure → Connect to a Scapekeeper hub**.
+3. Enter the hub's address (e.g. `https://yourclan.scapekeeper.com`), the key, and how often to read the hub (default every 10 seconds, 5–300).
+
+What you get:
+
+- The same devices, sensors, `osrs_data_event` events and event history as from a paired client, for every account the key can read. A section the key can't read keeps its last value (its `received` attribute is `false`).
+- The hub decides who is online: an account goes offline when the hub says so, not after the presence timeout.
+- Events (loot, deaths, level-ups, …) arrive within about a second: Home Assistant keeps the hub's event stream open. If that connection drops (the hub restarts, your network hiccups) it reconnects on its own, waiting 1 s, then longer up to a minute, plus a few random seconds so a whole clan doesn't reconnect at once. Meanwhile the regular read of the hub's event feed (10–25 s behind) fills in anything the stream missed, and an event that arrives both ways fires once. A hub without the stream (an older version) still works: events then arrive 10–25 s late.
+- On the first connection the integration starts from "now"; after that it keeps its place in the event feed across restarts, so events that arrived while Home Assistant was down are fired once it is back.
+- The **Status** sensor shows the connection: `hub_url`, `hub_status` (`ok`, `connecting`, `unauthorized`, `rate_limited`, `unavailable`, `unreachable` or `error`), `hub_stream` (`connected`, `connecting`, `reconnecting`, `unsupported` for an older hub, or `unauthorized`), `hub_error`, `hub_key_name`, `hub_key_categories`, `hub_accounts` and `hub_last_poll`.
+- A revoked or expired key (`unauthorized`) is tried again every 10 minutes. Enter a new one under **Configure → Connect to a Scapekeeper hub**. Clear the address there to stop reading from the hub: its accounts stay, but no longer update.
+
+**Both at once.** You can keep RuneLite clients paired directly and read the hub too. An account that both send is one device: it is matched on the plugin's account hash (the hub only shows it to an admin's service key) or else on its name. While a paired client is sending (the last 2 minutes), its own data is used and the hub's snapshot is skipped, and an event that comes both ways fires once (matched on the plugin's `eventId`).
+
+Not from a hub: the plugin version (`sw_version`) and the location trail. The **Bank Value** sensor and the world types (Player Info's `world_types`) need a hub from version 2.16 on (its D-146) and a key with **Inventory** for the bank value.
 
 ## Configuring the HA Exporter RuneLite plugin
 1. Install **[HA Exporter](https://github.com/xXD4rkDragonXx/runelite-homeassistant-data-exporter)** from the RuneLite Plugin Hub.
@@ -116,12 +142,22 @@ The integration automatically creates a **Status** sensor (shows `ready` with th
 | **Last Death** | Killer name of the most recent death | `value_lost`, `danger`, `killer_name`, `killer_npc_id`, `kept_items`, `lost_items` (items with an `icon`), `location`, `timestamp`, `recent` |
 | **Last Loot** | Most notable item of the most recent loot drop (picture: its icon) | `total_value`, `highest_value_item`, `items` (items with an `icon`), `source`, `type`, `npc_id`, `timestamp`, `recent` |
 | **Last Collection Log** | Most recent new collection log item (picture: its icon) | `item_id` (`null` if unknown), `value`, `kill_count`, `timestamp`, `recent` |
+| **Active Prayers** | Number of prayers that are on (0 while offline) | `prayers` (RuneLite `Prayer` names such as `PIETY`, `RP_TRINITAS`), `prayer_icons`, `received` |
+| **Bank Value** | GE value of the bank (gp) as last read, when the bank was opened | `read_at`, `received` |
+| **Slayer Task** | The task's monster, `none` between tasks (picture: the Slayer icon) | `location` (Konar's tasks), `remaining`, `amount`, `killed`, `points`, `streak`, `wilderness_streak`, `mortimer_streak`, `received` |
+| **Run Energy** | Run energy (%) | `running`, `received` |
+| **Special Attack** | Special attack energy (%) | `received` |
+| **Poison** | `none`, `poison` or `venom` (`none` while offline) | `damage` (the next hit), `received` |
+| **Wilderness Level** | Wilderness level, 0 outside it (and while offline) | `in_wilderness`, `received` |
+| **Status Effects** | Number of effects running (potions, immunities, teleblock, …; none while offline) | `effects`: `id` (e.g. `stamina`, `divine_super_combat`), `name`, `ends_at`, `precision` (ms), `received` |
 | **\<Skill\> Level** *(per skill)* | Skill level (picture: the skill icon) | `xp`, `last_update` |
 | **\<EVENT\> Total** *(per event type)* | Cumulative event count | `last_fired` |
 
 Skill-level sensors are created dynamically — one per OSRS skill (up to 23) — the first time stats data arrives for an account. **Total Level** and **Combat Level** are derived from each skill's XP (matching the way the game computes them, so they are unaffected by temporary stat boosts). **Last Death**, **Last Loot** and **Last Collection Log** populate the first time such an event arrives; **Last Loot**'s state is the most notable item from the drop, and their `recent` attribute holds the last 10 entries from the history buffer (see [Event history](#event-history)). Their `timestamp` is when the event happened in game (the plugin's event timestamp), not when Home Assistant received it.
 
 The plugin's per-connection filters can leave out inventory, equipment, health, prayer points, location or spellbook. A section that is left out keeps its last known value, and that sensor's `received` attribute is `false` until the section is sent again.
+
+Active Prayers, Bank Value, Slayer Task and the status sensors (Run Energy, Special Attack, Poison, Wilderness Level, Status Effects) need HA Exporter 1.6.4 or later and stay unknown until the plugin sends them; each has a switch in the plugin. An effect whose end time has passed is left out, and so are the effects, poison and wilderness level of an account that is offline (as on the hub). The plugin only sends the wilderness level when it shares the location.
 
 Collection log events only arrive when the in-game setting **Collection log – New addition notification** is on (chat or popup).
 
@@ -234,6 +270,8 @@ The HA Exporter plugin sends events in the `events[]` array of each payload. The
 | `achievementDiary` | `ACHIEVEMENTDIARY` | Achievement diary task/tier completed |
 | `combatTask` | `COMBATTASK` | Combat Achievement task completed |
 | `collectionLog` | `COLLECTIONLOG` | New collection log item (`itemName`, `itemId` (`-1` if unknown), `value`, optional `killCount`) |
+| `slayerTaskAssigned` | `SLAYERTASKASSIGNED` | A slayer master gave a task (`task`, `amount`, `location` for Konar) |
+| `slayerTaskComplete` | `SLAYERTASKCOMPLETE` | A slayer task was finished (`task`, `amount`, `pointsEarned`, `points`, `streakType`, `streak`) |
 
 Each event type also creates a counter sensor (e.g. `sensor.<account>_death_total`) that tracks the total number of events received and exposes a `last_fired` attribute.
 
@@ -614,6 +652,7 @@ is called done:
 | Presence and the offline timeout (`account_store.py`, the presence loop) | `chain presence` | A client that stops without a logout is offline about a minute later |
 | Storage, restoring state, storage migrations (`storage.py`) | `chain persistence` | After a Home Assistant restart the entities are back as they were and the paired device still works |
 | The config flow, setup (`config_flow.py`, `__init__.py`) | `down --purge`, then `up ha` | Bring-up adds the integration through the config flow and pairs during it, as a person would |
+| Hub mode (`hub.py`, the hub step of the options flow) | `up hub`, `up ha`, then `chain ha-hub` | Home Assistant connects to a local hub with a key, a player sent only to the hub shows up with its position, slayer task and loot event, goes offline when the hub says so, and a player sent both ways stays one device |
 
 `node ../osrs-dev-stack/stack.mjs chain <name>` prints `PASS` or `FAIL` per step and exits 1 on a
 failure; without a name it runs every chain that applies. To look at the result, open

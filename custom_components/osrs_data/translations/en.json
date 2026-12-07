@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "OSRS Data",
-        "description": "Set up the OSRS Data integration to receive RuneLite notifications.",
+        "description": "Set up the OSRS Data integration to receive data from the HA Exporter RuneLite plugin, directly or through a Scapekeeper hub.",
         "data": {
           "title": "Name"
         }
@@ -11,7 +11,35 @@
       "pair": {
         "title": "Pair RuneLite Client",
         "description": "Your pairing code is:\n\n## {code}\n\nClick **Submit**, then enter this code in your RuneLite plugin within {ttl_minutes} minutes.\n\nYou can pair additional clients later from the integration options."
+      },
+      "connect": {
+        "title": "Where does the data come from?",
+        "description": "Pair a RuneLite client to send to Home Assistant directly, or read every account an API key can see from a Scapekeeper hub. You can add the other one later from the integration's options.",
+        "menu_options": {
+          "pair": "Pair a RuneLite client",
+          "hub": "Read accounts from a Scapekeeper hub"
+        }
+      },
+      "hub": {
+        "title": "Connect to a Scapekeeper hub",
+        "description": "Home Assistant reads the hub every few seconds. Nothing has to reach Home Assistant from outside.",
+        "data": {
+          "hub_url": "Hub address",
+          "hub_api_key": "API key",
+          "hub_poll_interval": "Read the hub every (seconds)"
+        },
+        "data_description": {
+          "hub_url": "The address of your Scapekeeper hub, for example {example_url}.",
+          "hub_api_key": "An API key from the hub's API keys page (ohub_…). It needs the Activity category; add Stats, Events, Location (live), Equipment and Inventory for the matching sensors.",
+          "hub_poll_interval": "The hub allows a user key 120 requests a minute; one read takes two or three."
+        }
       }
+    },
+    "error": {
+      "invalid_hub_url": "Enter an address that starts with http:// or https://.",
+      "invalid_hub_key": "The hub didn't accept this API key. Check that it's complete, not revoked and not expired.",
+      "cannot_connect_hub": "Could not reach the hub at this address.",
+      "hub_key_needs_activity": "This API key can't read the Activity category, so the hub can't tell who is online. Edit the key on the hub and add Activity."
     }
   },
   "options": {
@@ -21,6 +49,7 @@
         "description": "Choose what you'd like to do.",
         "menu_options": {
           "pair_client": "Pair a new RuneLite client",
+          "hub": "Connect to a Scapekeeper hub",
           "settings": "Edit integration settings"
         }
       },
@@ -49,10 +78,28 @@
         "data_description": {
           "icons_base_url": "Where item, skill and equipment-slot icons are loaded from. Leave empty to turn icons off, or enter the URL of your own mirror."
         }
+      },
+      "hub": {
+        "title": "Scapekeeper hub",
+        "description": "Read accounts from a Scapekeeper hub with an API key. Clear the address to stop reading from the hub: its accounts stay, but no longer update.",
+        "data": {
+          "hub_url": "Hub address",
+          "hub_api_key": "API key",
+          "hub_poll_interval": "Read the hub every (seconds)"
+        },
+        "data_description": {
+          "hub_url": "The address of your Scapekeeper hub, for example {example_url}.",
+          "hub_api_key": "An API key from the hub's API keys page (ohub_…). It needs the Activity category; add Stats, Events, Location (live), Equipment and Inventory for the matching sensors.",
+          "hub_poll_interval": "The hub allows a user key 120 requests a minute; one read takes two or three."
+        }
       }
     },
     "error": {
-      "invalid_icons_url": "Enter a URL that starts with http:// or https://, or leave the field empty."
+      "invalid_icons_url": "Enter a URL that starts with http:// or https://, or leave the field empty.",
+      "invalid_hub_url": "Enter an address that starts with http:// or https://.",
+      "invalid_hub_key": "The hub didn't accept this API key. Check that it's complete, not revoked and not expired.",
+      "cannot_connect_hub": "Could not reach the hub at this address.",
+      "hub_key_needs_activity": "This API key can't read the Activity category, so the hub can't tell who is online. Edit the key on the hub and add Activity."
     }
   },
   "services": {
