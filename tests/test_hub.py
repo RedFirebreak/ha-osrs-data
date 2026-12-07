@@ -93,6 +93,8 @@ ACCOUNT = {
         {"id": 12954, "name": "Dragon defender", "quantity": 1, "ge_price": 500000, "ha_price": 68000,
          "equipment_slot": "SHIELD", "inventory_slot": None},
     ]},
+    "bank": {"value": 2847193650, "read_at": "2026-12-06T18:02:11.000Z"},
+    "world_types": ["MEMBERS", "PVP"],
     "inventory": {"value": 1650900, "items": [
         {"id": 4151, "name": "Abyssal whip", "quantity": 1, "ge_price": 1650000, "ha_price": 72000,
          "equipment_slot": None, "inventory_slot": 0},
@@ -143,12 +145,17 @@ class TestConvert:
         assert parsed["status"]["wilderness"] == 23
         assert parsed["status"]["effects"][0]["id"] == "stamina"
         assert parsed["status"]["effects"][0]["precision"] == 6000
+        # Hub D-146
+        assert parsed["bank"] == {"value": 2847193650, "readAt": 1796580131000}
+        assert parsed["worldTypes"] == ["MEMBERS", "PVP"]
 
     def test_sections_the_key_cant_read_are_left_out(self):
-        account = {k: v for k, v in ACCOUNT.items() if k not in ("inventory", "location", "skills")}
+        account = {
+            k: v for k, v in ACCOUNT.items() if k not in ("inventory", "location", "skills", "bank")
+        }
         account["equipment"] = None  # readable, never sent
         parsed = parse_hub_account(account)
-        for section in ("inventory", "location", "equipment"):
+        for section in ("inventory", "location", "equipment", "bank"):
             assert section not in parsed
         assert parsed["skills"] == {}
 

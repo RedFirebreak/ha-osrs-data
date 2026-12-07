@@ -219,6 +219,9 @@ def hub_account_payload(account: dict[str, Any]) -> dict[str, Any] | None:
         player["world"] = str(account["world"])
     if isinstance(account.get("account_hash"), str):
         player["accountHash"] = account["account_hash"]
+    world_types = account.get("world_types")
+    if isinstance(world_types, list):
+        player["worldTypes"] = [t for t in world_types if isinstance(t, str)]
 
     if (health := _vital(account.get("hp"))) is not None:
         player["health"] = health
@@ -262,6 +265,10 @@ def hub_account_payload(account: dict[str, Any]) -> dict[str, Any] | None:
         player["slayer"] = slayer
     if (status := _status(account.get("status"))) is not None:
         player["status"] = status
+    bank = account.get("bank")
+    if isinstance(bank, dict) and _number(bank.get("value")):
+        # Hub 2.15 and later (its D-146), with `inventory`.
+        player["bank"] = {"value": bank["value"], "readAt": _iso_to_ms(bank.get("read_at"))}
 
     online = account.get("online") is True
     game_state = account.get("game_state")
