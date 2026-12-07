@@ -68,6 +68,10 @@ async def _validate_hub(hass, user_input: dict) -> tuple[dict | None, str | None
     }, None
 
 
+# hassfest refuses URLs in strings.json: they come in as placeholders.
+HUB_PLACEHOLDERS = {"example_url": "https://yourclan.scapekeeper.com"}
+
+
 def _hub_schema(defaults: dict) -> vol.Schema:
     return vol.Schema({
         vol.Optional(
@@ -127,7 +131,10 @@ class OsrsDataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
             errors["base"] = error
         return self.async_show_form(
-            step_id="hub", data_schema=_hub_schema(user_input or {}), errors=errors
+            step_id="hub",
+            data_schema=_hub_schema(user_input or {}),
+            errors=errors,
+            description_placeholders=HUB_PLACEHOLDERS,
         )
 
     async def async_step_pair(self, user_input=None):
@@ -265,6 +272,7 @@ class OsrsDataOptionsFlow(config_entries.OptionsFlow):
             step_id="hub",
             data_schema=_hub_schema(user_input or dict(entry.data)),
             errors=errors,
+            description_placeholders=HUB_PLACEHOLDERS,
         )
 
     async def async_step_pair_client(self, user_input=None):

@@ -26,7 +26,7 @@
           "hub_poll_interval": "Read the hub every (seconds)"
         },
         "data_description": {
-          "hub_url": "The address of your Scapekeeper hub, for example https://yourclan.scapekeeper.com.",
+          "hub_url": "The address of your Scapekeeper hub, for example {example_url}.",
           "hub_api_key": "An API key from the hub's API keys page (ohub_…). It needs the Activity category; add Stats, Events, Location (live), Equipment and Inventory for the matching sensors.",
           "hub_poll_interval": "The hub allows a user key 120 requests a minute; one read takes two or three."
         }
@@ -85,7 +85,7 @@
           "hub_poll_interval": "Read the hub every (seconds)"
         },
         "data_description": {
-          "hub_url": "The address of your Scapekeeper hub, for example https://yourclan.scapekeeper.com.",
+          "hub_url": "The address of your Scapekeeper hub, for example {example_url}.",
           "hub_api_key": "An API key from the hub's API keys page (ohub_…). It needs the Activity category; add Stats, Events, Location (live), Equipment and Inventory for the matching sensors.",
           "hub_poll_interval": "The hub allows a user key 120 requests a minute; one read takes two or three."
         }
