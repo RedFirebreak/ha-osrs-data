@@ -352,7 +352,7 @@ def _start_hub(hass: HomeAssistant, entry: ConfigEntry, stored: Any) -> None:
     """Start polling the configured hub in the background (see hub.py)."""
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-    from .hub import HubClient, HubPoller, HubState
+    from .hub import HubClient, HubPoller, HubState, HubStream
 
     entry_data = hass.data[DOMAIN][entry.entry_id]
     account_store = entry_data[DATA_ACCOUNT_STORE]
@@ -360,9 +360,8 @@ def _start_hub(hass: HomeAssistant, entry: ConfigEntry, stored: Any) -> None:
     if isinstance(stored, dict):
         state.load_dict(stored.get("hub"))
     entry_data[DATA_HUB] = state
-    client = HubClient(
-        async_get_clientsession(hass), entry.data[CONF_HUB_URL], entry.data[CONF_HUB_API_KEY]
-    )
+    session = async_get_clientsession(hass)
+    client = HubClient(session, entry.data[CONF_HUB_URL], entry.data[CONF_HUB_API_KEY])
 
     @callback
     def _accounts_changed(accounts: list) -> None:
@@ -400,6 +399,17 @@ def _start_hub(hass: HomeAssistant, entry: ConfigEntry, stored: Any) -> None:
         _state_changed,
     )
     entry.async_create_background_task(hass, poller.run(), f"{DOMAIN} hub")
+    # Events within a second; the poll above stays the safety net (hub D-145).
+    stream = HubStream(
+        session,
+        entry.data[CONF_HUB_URL],
+        entry.data[CONF_HUB_API_KEY],
+        state,
+        account_store,
+        _event,
+        _state_changed,
+    )
+    entry.async_create_background_task(hass, stream.run(), f"{DOMAIN} hub stream")
     _LOGGER.info("Reading OSRS accounts from the hub at %s", state.url)
 
 

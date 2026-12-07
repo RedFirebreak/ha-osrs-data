@@ -49,7 +49,7 @@ The plugin receives a device-specific token and uses it for all future requests.
 
 ## Hub mode
 
-If your clan runs a **Scapekeeper hub** ([osrs-data-hub](https://github.com/RedFirebreak/osrs-data-hub)) and your RuneLite plugin already sends to it, Home Assistant can read your accounts from the hub instead of being paired with every RuneLite client. Home Assistant asks the hub every few seconds (it pulls; the hub never calls Home Assistant), so **nothing has to reach your Home Assistant from the internet**.
+If your clan runs a **Scapekeeper hub** ([osrs-data-hub](https://github.com/RedFirebreak/osrs-data-hub)) and your RuneLite plugin already sends to it, Home Assistant can read your accounts from the hub instead of being paired with every RuneLite client. Home Assistant asks the hub every few seconds and keeps one connection open to it for events (Home Assistant always connects; the hub never calls Home Assistant), so **nothing has to reach your Home Assistant from the internet**.
 
 1. On the hub, open **API keys** and create a key. It needs the **Activity** category (who is online). Add **Stats**, **Events**, **Location (live)**, **Equipment** and **Inventory** for the matching sensors and events. Choose which of your accounts it reads.
 2. In Home Assistant: add the integration and pick **Read accounts from a Scapekeeper hub**, or open the existing integration's **Configure → Connect to a Scapekeeper hub**.
@@ -59,8 +59,9 @@ What you get:
 
 - The same devices, sensors, `osrs_data_event` events and event history as from a paired client, for every account the key can read. A section the key can't read keeps its last value (its `received` attribute is `false`).
 - The hub decides who is online: an account goes offline when the hub says so, not after the presence timeout.
-- Events arrive 10–25 seconds after they happened (the hub's event feed holds each event back 10 s). On the first connection the integration starts from "now"; after that it keeps its place in the feed across restarts, so events that arrived while Home Assistant was down are fired once it is back.
-- The **Status** sensor shows the connection: `hub_url`, `hub_status` (`ok`, `connecting`, `unauthorized`, `rate_limited`, `unavailable`, `unreachable` or `error`), `hub_error`, `hub_key_name`, `hub_key_categories`, `hub_accounts` and `hub_last_poll`.
+- Events (loot, deaths, level-ups, …) arrive within about a second: Home Assistant keeps the hub's event stream open. If that connection drops (the hub restarts, your network hiccups) it reconnects on its own, waiting 1 s, then longer up to a minute, plus a few random seconds so a whole clan doesn't reconnect at once. Meanwhile the regular read of the hub's event feed (10–25 s behind) fills in anything the stream missed, and an event that arrives both ways fires once. A hub without the stream (an older version) still works: events then arrive 10–25 s late.
+- On the first connection the integration starts from "now"; after that it keeps its place in the event feed across restarts, so events that arrived while Home Assistant was down are fired once it is back.
+- The **Status** sensor shows the connection: `hub_url`, `hub_status` (`ok`, `connecting`, `unauthorized`, `rate_limited`, `unavailable`, `unreachable` or `error`), `hub_stream` (`connected`, `connecting`, `reconnecting`, `unsupported` for an older hub, or `unauthorized`), `hub_error`, `hub_key_name`, `hub_key_categories`, `hub_accounts` and `hub_last_poll`.
 - A revoked or expired key (`unauthorized`) is tried again every 10 minutes. Enter a new one under **Configure → Connect to a Scapekeeper hub**. Clear the address there to stop reading from the hub: its accounts stay, but no longer update.
 
 **Both at once.** You can keep RuneLite clients paired directly and read the hub too. An account that both send is one device: it is matched on the plugin's account hash (the hub only shows it to an admin's service key) or else on its name. While a paired client is sending (the last 2 minutes), its own data is used and the hub's snapshot is skipped, and an event that comes both ways fires once (matched on the plugin's `eventId`).

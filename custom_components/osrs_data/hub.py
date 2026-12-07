@@ -9,10 +9,16 @@ through the same path as a paired client's payload. Every sensor and
 - ``GET /api/v1/snapshot`` (with ``If-None-Match``) gives every account the
   key can read. Each account is turned back into the plugin's payload
   shape (``hub_account_payload``) and parsed by ``parser.base``.
+- ``GET /api/v1/events/stream`` (Server-Sent Events, the hub's D-145) is
+  kept open by ``HubStream``: a loot drop or a death arrives within a
+  second. It has no replay, so the cursor feed below keeps running as the
+  safety net for whatever the stream missed (a reconnect, a hub restart),
+  and ``HubState.delivered`` drops an event that came both ways. A hub
+  from before the stream answers 404 and only the poll is used.
 - ``GET /api/v1/events?cursor=`` gives the events stored since the last
-  read. Each one's ``data`` is the plugin's own event object, eventId
-  included, so the event dedupe also matches an event that a paired
-  client already delivered.
+  read (10 s behind, the hub's settle margin). Each one's ``data`` is the
+  plugin's own event object, eventId included, so the event dedupe also
+  matches an event that a paired client already delivered.
 - The hub decides presence (its ``online``): accounts read from it are not
   timed out here.
 - An account that a paired client also sends to directly keeps the
@@ -28,6 +34,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import random
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -48,6 +56,31 @@ MAX_EVENT_PAGES = 10
 DIRECT_PRECEDENCE = timedelta(minutes=2)
 # Longest wait after a failure (doubling from the poll interval)
 MAX_BACKOFF = 600  # seconds
+
+# The events stream (``HubStream``)
+STREAM_PATH = "/events/stream"
+# The hub sends a heartbeat every 15 s: a stream silent for longer is dead.
+STREAM_READ_TIMEOUT = 45  # seconds
+STREAM_MIN_DELAY = 1  # seconds, doubling after each failed attempt
+STREAM_MAX_DELAY = 60  # seconds
+# Random extra wait, so that many installs don't all come back at once
+# after a hub restart.
+STREAM_JITTER = 5  # seconds
+# A hub without the stream (404) is asked again this rarely: it may be updated.
+STREAM_UNSUPPORTED_RETRY = 3600  # seconds
+# A stream that stayed open this long resets the backoff.
+STREAM_HEALTHY_AFTER = 60  # seconds
+# Hub event ids already fired, kept for this long (the cursor feed is at
+# most a few poll intervals behind the stream).
+DELIVERED_TTL = 900  # seconds
+DELIVERED_MAX = 2000
+
+# States of the stream shown on the Status sensor (``hub_stream``)
+STREAM_CONNECTING = "connecting"
+STREAM_CONNECTED = "connected"
+STREAM_RECONNECTING = "reconnecting"
+STREAM_UNSUPPORTED = "unsupported"
+STREAM_UNAUTHORIZED = "unauthorized"
 
 # Connection states shown on the Status sensor (``hub_status``)
 STATUS_CONNECTING = "connecting"
@@ -362,19 +395,56 @@ class HubState:
         self.last_poll: str | None = None
         self.etag: str | None = None
         self.fingerprints: dict[str, str] = {}
+        self.stream: str = STREAM_CONNECTING
+        # Hub event id → when it was fired (epoch seconds). Persisted, so an
+        # event the stream delivered just before a restart isn't fired again
+        # by the cursor feed after it.
+        self.delivered: dict[str, float] = {}
 
     def to_dict(self) -> dict[str, Any]:
-        return {"url": self.url, "cursor": self.cursor}
+        return {"url": self.url, "cursor": self.cursor, "delivered": self.delivered}
 
     def load_dict(self, data: Any) -> None:
         """Restore the cursor, unless it belonged to another hub."""
         if isinstance(data, dict) and data.get("url") == self.url:
             cursor = data.get("cursor")
             self.cursor = cursor if isinstance(cursor, str) and cursor else None
+            delivered = data.get("delivered")
+            if isinstance(delivered, dict):
+                self.delivered = {
+                    str(k): float(v)
+                    for k, v in delivered.items()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                }
+                self._prune(time.time())
+
+    def first_delivery(self, event_id: Any, now: float | None = None) -> bool:
+        """True the first time a hub event id is seen; records it."""
+        if not isinstance(event_id, str) or not event_id:
+            return True
+        now = time.time() if now is None else now
+        self._prune(now)
+        if event_id in self.delivered:
+            return False
+        self.delivered[event_id] = now
+        self._prune(now)
+        return True
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - DELIVERED_TTL
+        for key in [k for k, t in self.delivered.items() if t < cutoff]:
+            del self.delivered[key]
+        while len(self.delivered) > DELIVERED_MAX:
+            # Oldest first: ids are added in the order they are fired.
+            del self.delivered[next(iter(self.delivered))]
 
     def attributes(self) -> dict[str, Any]:
         """Attributes for the Status sensor."""
-        attrs: dict[str, Any] = {"hub_url": self.url, "hub_status": self.status}
+        attrs: dict[str, Any] = {
+            "hub_url": self.url,
+            "hub_status": self.status,
+            "hub_stream": self.stream,
+        }
         if self.error:
             attrs["hub_error"] = self.error
         if self.key:
@@ -554,14 +624,177 @@ class HubPoller:
             self._on_state()
 
     def _handle_event(self, event: dict[str, Any]) -> None:
-        account = event.get("account")
-        if not isinstance(account, dict):
-            return
-        hub_id, name = account.get("id"), account.get("name")
-        if not isinstance(hub_id, str) or not isinstance(name, str) or not name:
-            return
-        plugin_event = hub_event_to_plugin(event)
-        if plugin_event is None:
-            return
-        acct = self.store.find_by_hub_id(hub_id) or self.store.get_or_create_hub(hub_id, name)
-        self._on_event(acct, plugin_event)
+        deliver_hub_event(self.state, self.store, self._on_event, event)
+
+
+def deliver_hub_event(state: HubState, store: Any, on_event: Any, event: dict[str, Any]) -> bool:
+    """Fire one hub event (from the stream or the cursor feed) once.
+
+    Returns True when it was fired, False for a duplicate or a malformed one.
+    """
+    account = event.get("account")
+    if not isinstance(account, dict):
+        return False
+    hub_id, name = account.get("id"), account.get("name")
+    if not isinstance(hub_id, str) or not isinstance(name, str) or not name:
+        return False
+    plugin_event = hub_event_to_plugin(event)
+    if plugin_event is None:
+        return False
+    if not state.first_delivery(event.get("id")):
+        return False
+    acct = store.find_by_hub_id(hub_id) or store.get_or_create_hub(hub_id, name)
+    on_event(acct, plugin_event)
+    return True
+
+
+def parse_sse(buffer: str) -> tuple[list[tuple[str, str]], str]:
+    """Split complete Server-Sent Events messages off *buffer*.
+
+    Returns ([(event name, data)], the unfinished rest). Comment lines
+    (heartbeats) and fields other than ``event`` and ``data`` are ignored;
+    a message without ``event`` is named ``message``.
+    """
+    buffer = buffer.replace("\r\n", "\n").replace("\r", "\n")
+    messages: list[tuple[str, str]] = []
+    while "\n\n" in buffer:
+        block, buffer = buffer.split("\n\n", 1)
+        name, data, has_data = "message", [], False
+        for line in block.split("\n"):
+            if not line or line.startswith(":"):
+                continue
+            field, _, value = line.partition(":")
+            if value.startswith(" "):
+                value = value[1:]
+            if field == "event":
+                name = value
+            elif field == "data":
+                data.append(value)
+                has_data = True
+        if has_data:
+            messages.append((name, "\n".join(data)))
+    return messages, buffer
+
+
+class HubStream:
+    """Keeps ``GET /api/v1/events/stream`` open and fires its events.
+
+    Reconnects after any failure with a doubling, jittered delay (1 s to
+    60 s, plus up to 5 s at random), so that the installs of a whole clan
+    don't return in the same second after a hub restart. The cursor feed
+    (``HubPoller``) catches up on whatever was missed meanwhile.
+    """
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        api_key: str,
+        state: HubState,
+        store: Any,
+        on_event: Any,
+        on_state: Any,
+    ) -> None:
+        self._session = session
+        self._url = f"{normalize_hub_url(url)}{API_PREFIX}{STREAM_PATH}"
+        self._headers = {
+            "Authorization": f"Bearer {api_key.strip()}",
+            "Accept": "text/event-stream",
+            "Cache-Control": "no-cache",
+        }
+        self.state = state
+        self.store = store
+        self._on_event = on_event
+        self._on_state = on_state
+        self._failures = 0
+
+    async def run(self) -> None:
+        """Stream forever (cancelled when the entry unloads)."""
+        while True:
+            delay = await self.connect_once()
+            await asyncio.sleep(delay)
+
+    def _set(self, status: str) -> None:
+        if self.state.stream != status:
+            self.state.stream = status
+            self._on_state()
+
+    def _retry_delay(self) -> float:
+        self._failures += 1
+        base = min(STREAM_MIN_DELAY * 2 ** (self._failures - 1), STREAM_MAX_DELAY)
+        return base + random.uniform(0, STREAM_JITTER)
+
+    async def connect_once(self) -> float:
+        """One connection, until it ends. Returns seconds to wait."""
+        opened = time.monotonic()
+        try:
+            async with self._session.get(
+                self._url,
+                headers=self._headers,
+                timeout=aiohttp.ClientTimeout(
+                    total=None, connect=REQUEST_TIMEOUT, sock_read=STREAM_READ_TIMEOUT
+                ),
+            ) as resp:
+                if resp.status == 404:
+                    _LOGGER.info(
+                        "Hub %s has no events stream (older hub): events come with the poll",
+                        self.state.url,
+                    )
+                    self._set(STREAM_UNSUPPORTED)
+                    return STREAM_UNSUPPORTED_RETRY
+                if resp.status == 401:
+                    self._set(STREAM_UNAUTHORIZED)
+                    return MAX_BACKOFF
+                if resp.status == 429:
+                    self._set(STREAM_RECONNECTING)
+                    retry = _retry_after(resp.headers.get("Retry-After"))
+                    return (retry if retry is not None else STREAM_MAX_DELAY) + random.uniform(
+                        0, STREAM_JITTER
+                    )
+                if resp.status != 200:
+                    self._set(STREAM_RECONNECTING)
+                    retry = _retry_after(resp.headers.get("Retry-After"))
+                    delay = self._retry_delay()
+                    return max(delay, retry) if retry is not None else delay
+                if self.state.stream != STREAM_CONNECTED:
+                    _LOGGER.info("Hub %s: events stream open", self.state.url)
+                self._set(STREAM_CONNECTED)
+                if await self._read(resp):
+                    self._set(STREAM_UNAUTHORIZED)
+                    return MAX_BACKOFF
+        except asyncio.CancelledError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            _LOGGER.debug("Hub %s: events stream ended: %r", self.state.url, err)
+        except Exception:  # noqa: BLE001 - a bug must not stop the stream
+            _LOGGER.exception("Hub %s: events stream failed", self.state.url)
+        if time.monotonic() - opened >= STREAM_HEALTHY_AFTER:
+            self._failures = 0
+        self._set(STREAM_RECONNECTING)
+        return self._retry_delay()
+
+    async def _read(self, resp: aiohttp.ClientResponse) -> bool:
+        """Reads messages until the stream ends. True on ``unauthorized``."""
+        buffer = ""
+        async for chunk in resp.content.iter_any():
+            buffer += chunk.decode("utf-8", errors="replace")
+            messages, buffer = parse_sse(buffer)
+            for name, data in messages:
+                if name == "unauthorized":
+                    _LOGGER.error("Hub %s ended the events stream: the API key is no longer valid", self.state.url)
+                    return True
+                if name != "event":
+                    continue
+                try:
+                    event = json.loads(data)
+                except ValueError:
+                    _LOGGER.warning("Hub %s: unreadable stream event", self.state.url)
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                try:
+                    if deliver_hub_event(self.state, self.store, self._on_event, event):
+                        self._on_state()
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("Skipping hub event %r", event.get("id"))
+        return False

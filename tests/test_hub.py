@@ -323,7 +323,9 @@ class TestPoller:
     def test_full_pages_are_read_until_caught_up(self):
         state = HubState("https://hub.example.com")
         state.cursor, state.key = "c1", {"name": "k"}
-        page = [dict(EVENT, data={**EVENT["data"], "eventId": f"e{i}"}) for i in range(100)]
+        page = [
+            dict(EVENT, id=f"h{i}", data={**EVENT["data"], "eventId": f"e{i}"}) for i in range(100)
+        ]
         client = FakeClient([
             ("/snapshot", (304, None, None)),
             ("/events", (200, {"data": page, "meta": {"next_cursor": "c2"}}, None)),
