@@ -104,7 +104,7 @@ The integration automatically creates a **Status** sensor (shows `ready` with th
 | Sensor | State | Key Attributes |
 |--------|-------|----------------|
 | **Player Info** | Player name | `display_name`, `previous_names`, `account_type`, `world`, `world_types`, `last_update`, `plugin_version`, `events` |
-| **Inventory** | Occupied slot count | `items` (list of item dicts with an `icon`, see [Game icons](#game-icons)), `slots_used`, `slots_total` (28), `received` |
+| **Inventory** | Occupied slot count | `items` (list of item dicts with an `icon`, see [Game icons](#game-icons), and the `inventorySlot` the item sits in), `slots_used`, `slots_total` (28), `received` |
 | **Equipment** | Number of equipped slots | One key per slot: `HEAD`, `CAPE`, `WEAPON`, `BODY`, `LEGS`, `GLOVES`, `BOOTS`, `AMMO`, `AMMO_EXTRA`, `AMULET`, `RING`, `SHIELD` (an equipped item has an `icon`); `slot_icons`; `received` |
 | **Health** | Current HP | `current`, `max`, `last_update`, `received` |
 | **Prayer Points** | Current prayer points | `current`, `max`, `last_update`, `received` |
@@ -203,6 +203,8 @@ Show an item icon at 36×32 px, for example in a markdown card:
 {% if item.icon %}<img src="{{ item.icon }}" width="36" height="32">{% endif %} {{ item.name }}
 {% endfor %}
 ```
+
+**Inventory layout:** each inventory item has an `inventorySlot` from 0 to 27, counted left to right and then top to bottom, as in game (row `slot // 4`, column `slot % 4`). Empty slots are not in `items`, so use `inventorySlot` to put each item in its place in a 4×7 grid. An item from a plugin version that doesn't send the slot has no `inventorySlot` key.
 
 **Turn icons off or self-host:** set **Icon URL** in the [options](#options). Leave it empty to turn icons off, or enter the URL of your own copy. Each icon release is also published as a tarball with the same layout: extract it into any static web server and add an `Access-Control-Allow-Origin: *` header. The integration downloads the stack table (`/data/stacks.json`) from that URL when it starts and then once a day. If the download fails, icons still work, but a stack shows the single-item icon.
 
